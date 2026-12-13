@@ -19,14 +19,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
 
+    permissions:
+      contents: read
+      checks: write
+
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             java: '21'
-          - os: ubuntu-latest
-            java: '17'
           - os: windows-latest
             java: '21'
           - os: macos-latest
@@ -64,8 +66,7 @@ jobs:
         run: mvn test -B
 
       - name: Run integration tests
-        run: mvn verify -Pintegration-tests
-        continue-on-error: true
+        run: mvn verify -Pintegration-tests -B
 
       - name: Archive agent JAR (Linux JDK21 only)
         if: matrix.os == 'ubuntu-latest' && matrix.java == '21'
@@ -85,18 +86,24 @@ jobs:
             target/failsafe-reports/
           retention-days: 7
 
-      - name: Publish Test Results Summary
+      - name: Publish Test Results
         if: always()
-        uses: kishorekumark/actions-test-results-summary@v1
+        uses: dorny/test-reporter@v3
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          path: target/surefire-reports/
-          fail-on-failure: false
+          name: Test Results (${{ matrix.os }}, JDK ${{ matrix.java }})
+          path: target/surefire-reports/*.xml
+          reporter: java-junit
+          fail-on-error: false
+          fail-on-empty: false
 
   code-quality:
     name: Code Quality & Security
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
+    permissions:
+      contents: read
+      pull-requests: write
 
     steps:
       - name: Checkout code
@@ -127,14 +134,14 @@ jobs:
         continue-on-error: true
 
       - name: Run JaCoCo Coverage
-        run: mvn clean test jacoco:report jacoco:check -B
+        run: mvn -B clean test jacoco:check@check
 
       - name: Upload JaCoCo Coverage Report
+        if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v4
         with:
           files: |
             target/site/jacoco/jacoco.xml
-            target/site/jacoco-it/jacoco.xml
           flags: unittests
           name: VTracer-CodeCov
           fail_ci_if_error: false
@@ -142,18 +149,37 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Comment coverage on PR
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const coverage = fs.readFileSync('target/site/jacoco/index.html', 'utf8');
-            const summary = coverage.match(/<div class="headercov">([\d.]+)%<\/div>/)?.[1] || 'N/A';
+            const csvPath = 'target/site/jacoco/jacoco.csv';
+            if (!fs.existsSync(csvPath)) {
+              core.info('No JaCoCo CSV report found; skipping coverage comment.');
+              return;
+            }
+
+            const [header, ...rows] = fs.readFileSync(csvPath, 'utf8').trim().split(/\r?\n/);
+            const columns = header.split(',');
+            const missedIndex = columns.indexOf('LINE_MISSED');
+            const coveredIndex = columns.indexOf('LINE_COVERED');
+            let missed = 0;
+            let covered = 0;
+            for (const row of rows) {
+              const values = row.split(',');
+              missed += Number(values[missedIndex] || 0);
+              covered += Number(values[coveredIndex] || 0);
+            }
+
+            const total = missed + covered;
+            const percent = total === 0 ? '0.0' : ((covered / total) * 100).toFixed(1);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: `## 📊 Code Coverage: **${summary}**\n\n[Full Report](${{ steps.jacoco.outputs.report_path }})`
+              body: `## 📊 Code Coverage\n\n**Line coverage: ${percent}%** (${covered}/${total})\n\n[View the CI run](${runUrl})`
             });
 
   security-scan:
@@ -163,41 +189,9 @@ jobs:
 
     permissions:
       security-events: write
+      packages: read
       actions: read
       contents: read
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
-        with:
-          languages: java
-
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
-
-      - name: Dependency-Check
-        uses: dependency-check/Dependency-Check_Action@main
-        with:
-          project: VTracer
-          path: '.'
-          format: 'HTML SARIF'
-          args: >
-            --noupdate --enableExperimental --scan ./ --app VTracer
-            --format HTML --format SARIF --out target/dependency-check-report
-
-      - name: Upload Dependency-Check report
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: target/dependency-check-report.sarif
-
-  benchmark:
-    name: JMH Benchmarks
-    runs-on: ubuntu-latest
-    needs: build-and-test
-    timeout-minutes: 25
 
     steps:
       - name: Checkout code
@@ -210,10 +204,84 @@ jobs:
           java-version: '21'
           cache: 'maven'
 
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: java
+
+      - name: Build Java sources for CodeQL
+        run: mvn -B -DskipTests clean compile
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+
+      - name: Dependency-Check
+        uses: dependency-check/Dependency-Check_Action@main
+        env:
+          # The action runs in a container and setup-java changes JAVA_HOME.
+          JAVA_HOME: /opt/jdk
+        with:
+          project: VTracer
+          path: '.'
+          format: 'HTML'
+          out: 'target/dependency-check-report'
+          args: >
+            --enableExperimental
+            --format SARIF
+
+      - name: Upload Dependency-Check SARIF
+        if: always() && hashFiles('target/dependency-check-report/dependency-check-report.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: target/dependency-check-report/dependency-check-report.sarif
+
+      - name: Upload Dependency-Check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-report
+          path: target/dependency-check-report/
+          retention-days: 7
+
+  benchmark:
+    name: JMH Benchmarks
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    timeout-minutes: 25
+
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Detect JMH benchmark sources
+        id: detect-benchmarks
+        shell: bash
+        run: |
+          if find src/test/java -name '*Benchmark.java' -print -quit 2>/dev/null | grep -q .; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No JMH benchmark sources found; skipping benchmark build/run."
+          fi
+
+      - name: Set up JDK 21
+        if: steps.detect-benchmarks.outputs.found == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+
       - name: Build benchmarks
+        if: steps.detect-benchmarks.outputs.found == 'true'
         run: mvn clean package -Pbenchmarks -DskipTests -B
 
       - name: Run JMH benchmarks
+        if: steps.detect-benchmarks.outputs.found == 'true'
         run: |
           java -jar target/vtracer-benchmarks.jar \
             -f 1 -wi 3 -i 5 \
@@ -221,6 +289,7 @@ jobs:
             -l target/benchmark-log.txt
 
       - name: Cache previous benchmark baseline
+        if: steps.detect-benchmarks.outputs.found == 'true'
         id: benchmark-cache
         uses: actions/cache@v5
         with:
@@ -229,15 +298,17 @@ jobs:
           restore-keys: benchmark-baseline-v1-
 
       - name: Compare with baseline (if exists)
-        if: steps.benchmark-cache.outputs.cache-hit == 'true'
+        if: steps.detect-benchmarks.outputs.found == 'true' && steps.benchmark-cache.outputs.cache-hit == 'true'
         run: |
           python3 scripts/compare_benchmarks.py benchmark-baseline.json target/benchmark-results.json > benchmark-comparison.md || true
           echo "Benchmark comparison complete"
 
       - name: Update baseline
+        if: steps.detect-benchmarks.outputs.found == 'true'
         run: cp target/benchmark-results.json benchmark-baseline.json
 
       - name: Upload benchmark artifacts
+        if: steps.detect-benchmarks.outputs.found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-results
@@ -248,22 +319,20 @@ jobs:
           retention-days: 30
 
       - name: Comment benchmark results on PR
-        if: github.event_name == 'pull_request' && hashFiles('benchmark-comparison.md') != ''
+        if: steps.detect-benchmarks.outputs.found == 'true' && github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && hashFiles('benchmark-comparison.md') != ''
         uses: actions/github-script@v7
-        env:
-          COMPARISON: ${{ steps.compare-benchmarks.outputs.summary || '' }}
         with:
           script: |
             const fs = require('fs');
             let comment = '## 📈 Benchmark Results\n\n';
-            
+
             if (fs.existsSync('benchmark-comparison.md')) {
               const comparison = fs.readFileSync('benchmark-comparison.md', 'utf8');
-              comment += '``````\n';
+              comment += '```\n' + comparison + '\n```\n\n';
             }
-            
-            comment += '[Full results](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})';
-            
+
+            comment += `[Full results](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`;
+
             await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
@@ -295,7 +364,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: spring-projects/spring-petclinic
-          ref: 3.2.x
+          ref: main
           path: petclinic
 
       - name: Build Petclinic
@@ -305,33 +374,53 @@ jobs:
 
       - name: Run Petclinic with VTracer agent
         run: |
+          set -euo pipefail
+          rm -rf /tmp/vtracer-output
           mkdir -p /tmp/vtracer-output
-          AGENT_JAR=$(ls target/vtracer-*.jar | head -n 1)
-          
-          # Start Petclinic with VTracer (background)
-          timeout 120s java \
-            -javaagent:../$AGENT_JAR="classInclude=org.springframework.*,output=/tmp/vtracer-output" \
-            -jar petclinic/target/*.jar &
-          
+
+          AGENT_JAR="$(find target -maxdepth 1 -name 'vtracer-*.jar' | head -n 1)"
+          PETCLINIC_JAR="$(find petclinic/target -maxdepth 1 -name '*.jar' ! -name '*.original' | head -n 1)"
+          echo "Using agent: $AGENT_JAR"
+          echo "Using application: $PETCLINIC_JAR"
+
+          java -javaagent:"$AGENT_JAR=classInclude=org.springframework.*,output=/tmp/vtracer-output" \
+            -jar "$PETCLINIC_JAR" > /tmp/petclinic.log 2>&1 &
           PETCLINIC_PID=$!
           echo "Petclinic PID: $PETCLINIC_PID"
-          
+
+          cleanup() {
+            kill "$PETCLINIC_PID" 2>/dev/null || true
+            wait "$PETCLINIC_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
           # Wait for startup
-          sleep 15
-          
+          for i in $(seq 1 60); do
+            if curl -fsS "http://localhost:8080/" >/dev/null 2>&1; then
+              echo "Petclinic is up"
+              break
+            fi
+            sleep 1
+          done
+
+          if ! curl -fsS "http://localhost:8080/" >/dev/null 2>&1; then
+            echo "Petclinic failed to start"
+            cat /tmp/petclinic.log
+            exit 1
+          fi
+
           # Generate load
-          for i in {1..10}; do
-            curl -f -s "http://localhost:8080/" || break
-            curl -f -s "http://localhost:8080/owners?lastName=" || break
+          for i in $(seq 1 10); do
+            curl -fsS "http://localhost:8080/" >/dev/null || break
+            curl -fsS "http://localhost:8080/owners?lastName=" >/dev/null || break
             sleep 2
           done
-          
-          # Wait for profiling
+
+          # Give the agent time to produce a report on shutdown
           sleep 25
-          
-          # Kill and verify output
-          kill $PETCLINIC_PID || true
-          sleep 5
+
+          cleanup
+          trap - EXIT
 
       - name: Verify VTracer output
         run: |
@@ -339,13 +428,13 @@ jobs:
             echo "❌ VTracer output directory missing"
             exit 1
           fi
-          
-          if [ -z "$(ls -A /tmp/vtracer-output/*.folded 2>/dev/null)" ]; then
+
+          if ! compgen -G "/tmp/vtracer-output/*.folded" > /dev/null; then
             echo "❌ No flamegraph files generated"
             ls -la /tmp/vtracer-output/ || true
             exit 1
           fi
-          
+
           echo "✅ VTracer generated flamegraphs:"
           wc -l /tmp/vtracer-output/*.folded
           head -20 /tmp/vtracer-output/*.folded
@@ -402,7 +491,7 @@ jobs:
             ```
             
             ## ✅ CI Status
-            - [ ] Java 17/21 ✅ Multi-platform
+            - [ ] Java 21 ✅ Multi-platform
             - [ ] JaCoCo Coverage ✅
             - [ ] SpotBugs ✅ Static Analysis
             - [ ] E2E Tests ✅ Spring Petclinic
