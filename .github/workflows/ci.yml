@@ -370,6 +370,11 @@ jobs:
           path: petclinic
 
       - name: Build Petclinic
+        # Keep dependencies outside the Petclinic source tree; its NoHttp
+        # Checkstyle rule scans the project directory and rejects third-party
+        # POMs that contain http:// URLs.
+        env:
+          MAVEN_OPTS: "-Dmaven.repo.local=${{ runner.temp }}/petclinic-m2/repository"
         run: |
           cd petclinic
           ./mvnw package -DskipTests -B
