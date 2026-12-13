@@ -390,7 +390,10 @@ jobs:
           echo "Using agent: $AGENT_JAR"
           echo "Using application: $PETCLINIC_JAR"
 
-          java -javaagent:"$AGENT_JAR=classInclude=org.springframework.*,output=/tmp/vtracer-output" \
+          # Instrument only the sample application's own classes. Matching all
+          # of org.springframework.* makes Petclinic startup far slower than
+          # the default 60 second readiness window.
+          java -javaagent:"$AGENT_JAR=classInclude=org.springframework.samples.petclinic.*,output=/tmp/vtracer-output" \
             -jar "$PETCLINIC_JAR" > /tmp/petclinic.log 2>&1 &
           PETCLINIC_PID=$!
           echo "Petclinic PID: $PETCLINIC_PID"
@@ -401,13 +404,13 @@ jobs:
           }
           trap cleanup EXIT
 
-          # Wait for startup
-          for i in $(seq 1 60); do
+          # Wait for startup (up to 4 minutes; instrumentation adds overhead)
+          for i in $(seq 1 120); do
             if curl -fsS "http://localhost:8080/" >/dev/null 2>&1; then
               echo "Petclinic is up"
               break
             fi
-            sleep 1
+            sleep 2
           done
 
           if ! curl -fsS "http://localhost:8080/" >/dev/null 2>&1; then
