@@ -87,7 +87,7 @@ jobs:
           retention-days: 7
 
       - name: Publish Test Results
-        if: always()
+        if: always() && github.actor != 'dependabot[bot]'
         uses: dorny/test-reporter@v3
         with:
           name: Test Results (${{ matrix.os }}, JDK ${{ matrix.java }})
@@ -137,7 +137,7 @@ jobs:
         run: mvn -B clean test jacoco:check@check
 
       - name: Upload JaCoCo Coverage Report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.actor != 'dependabot[bot]' }}
         uses: codecov/codecov-action@v4
         with:
           files: |
@@ -186,6 +186,8 @@ jobs:
     name: Security Scan (Dependency-Check + CodeQL)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Dependabot PR workflows receive a read-only token and cannot upload SARIF.
+    if: github.actor != 'dependabot[bot]'
 
     permissions:
       security-events: write
