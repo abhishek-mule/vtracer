@@ -138,7 +138,7 @@ jobs:
 
       - name: Upload JaCoCo Coverage Report
         if: ${{ !cancelled() && github.actor != 'dependabot[bot]' }}
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         with:
           files: |
             target/site/jacoco/jacoco.xml
