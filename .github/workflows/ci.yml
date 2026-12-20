@@ -70,7 +70,7 @@ jobs:
 
       - name: Archive agent JAR (Linux JDK21 only)
         if: matrix.os == 'ubuntu-latest' && matrix.java == '21'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vtracer-agent-jar
           path: target/vtracer-*.jar
@@ -78,7 +78,7 @@ jobs:
 
       - name: Archive test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ matrix.os }}-jdk${{ matrix.java }}
           path: |
@@ -239,7 +239,7 @@ jobs:
 
       - name: Upload Dependency-Check report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dependency-check-report
           path: target/dependency-check-report/
@@ -311,7 +311,7 @@ jobs:
 
       - name: Upload benchmark artifacts
         if: steps.detect-benchmarks.outputs.found == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-results
           path: |
@@ -451,7 +451,7 @@ jobs:
 
       - name: Upload E2E profiling results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-profiling-results
           path: /tmp/vtracer-output/
