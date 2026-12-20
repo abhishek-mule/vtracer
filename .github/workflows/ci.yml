@@ -150,7 +150,7 @@ jobs:
 
       - name: Comment coverage on PR
         if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
@@ -322,7 +322,7 @@ jobs:
 
       - name: Comment benchmark results on PR
         if: steps.detect-benchmarks.outputs.found == 'true' && github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && hashFiles('benchmark-comparison.md') != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
